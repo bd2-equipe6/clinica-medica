@@ -1,47 +1,123 @@
 # Técnica de mineração escolhida
 
-Escolhemos **regras de associação com o algoritmo Apriori**. A ideia é descobrir quais categorias de procedimento costumam aparecer juntas no mesmo atendimento (por exemplo, quem faz exame laboratorial também faz vacina na mesma ida à clínica).
+## 1. Algoritmo Apriori
 
-## Por que o Apriori
+Escolhemos regras de associação com o algoritmo Apriori para identificar quais categorias de procedimentos aparecem conjuntamente em um mesmo atendimento.
 
-A tabela fato tem uma linha por procedimento dentro de um atendimento. Se agruparmos pelo `atendimento_id`, cada atendimento vira uma "cesta" com os procedimentos que foram feitos nele. É exatamente o formato que o Apriori usa, então não precisa de nenhuma transformação complicada.
+## 2. Justificativa da escolha
 
-Pela lógica do `GeradorDados`, os atendimentos de consulta e retorno trazem a consulta mais, às vezes, exame, vacina ou terapia; os de exame trazem de 1 a 3 exames; e os de emergência trazem um pequeno procedimento mais exames. Numa simulação com essa mesma lógica, cerca de 40% dos atendimentos tinham 2 ou mais procedimentos (e uns 37% tinham 2 ou mais categorias diferentes), o que dá cestas suficientes para minerar.
+A tabela fato possui uma linha por item de atendimento. Ao agrupar os registros pelo `atendimento_id`, cada atendimento representa uma cesta de categorias de procedimentos.
 
-## Por que não as outras duas
+Foram utilizadas as sete categorias existentes no Data Warehouse, em vez dos 100 procedimentos individuais, para reduzir a dispersão dos dados e facilitar a identificação de associações relevantes.
 
-- **k-means:** precisaria de variáveis por paciente, e a `dim_paciente` só tem cidade, UF e convênio (não tem idade). O gerador também sorteia o paciente de cada atendimento de forma uniforme, então os grupos tenderiam a refletir só o acaso.
-- **Árvore de decisão:** o alvo mais interessante seria prever o cancelamento. Só que atendimento cancelado não tem item, então não entra na fato, e no OLTP o cancelamento é sorteado (8%) sem depender de nenhum outro campo. Não haveria o que aprender.
+## 3. Comparação com outras técnicas
 
-## Como vamos fazer
+- **K-means:** poderia agrupar pacientes com características semelhantes, mas a geração sintética dos dados limita a identificação de padrões significativos.
+- **Árvore de decisão:** poderia ser utilizada para prever cancelamentos. Entretanto, os cancelamentos são gerados aleatoriamente e não possuem itens na tabela fato.
+- **Apriori:** permite explorar diretamente as combinações de categorias presentes nos atendimentos, sendo a técnica mais adequada ao objetivo escolhido.
 
-1. **Extrair as cestas do DW** (primeira consulta abaixo). Usamos a **categoria** do procedimento e não o procedimento em si, porque são 100 procedimentos diferentes e um par específico aparece em bem menos de 1% dos atendimentos (na simulação, o par mais frequente ficou em torno de 0,4%). Com categorias são só 7 itens e, na simulação, vários pares passaram de 3% de suporte (o maior chegou perto de 8%).
-2. **Montar a tabela de cestas:** uma linha por atendimento e uma coluna por categoria (verdadeiro ou falso).
-3. **Rodar o Apriori** com suporte mínimo de 3% e confiança mínima de 30%. Pode ser em Python (biblioteca `mlxtend`, funções `apriori` e `association_rules`) ou no Weka.
-4. **Interpretar** olhando suporte, confiança e lift. Só vale a pena comentar as regras com lift maior que 1. Uma regra do tipo "Terapias → Consultas" com confiança alta faz sentido, porque no gerador as terapias só aparecem como extra de uma consulta.
+## 4. Preparação dos dados
 
-Como os dados são sintéticos, as regras que aparecerem refletem o jeito que o gerador foi montado e não o comportamento de uma clínica de verdade. Vale comentar isso no relatório.
+Os dados foram extraídos diretamente do modelo estrela do Data Warehouse.
 
-## Consultas de apoio
-
-Cestas (uma linha por atendimento e categoria):
+Consulta utilizada:
 
 ```sql
-SELECT f.atendimento_id, p.categoria
+SELECT DISTINCT f.atendimento_id, p.categoria
 FROM dw.fato_atendimento f
-INNER JOIN dw.dim_procedimento p ON p.sk_procedimento = f.sk_procedimento
-GROUP BY f.atendimento_id, p.categoria
+JOIN dw.dim_procedimento p
+    ON p.sk_procedimento = f.sk_procedimento
 ORDER BY f.atendimento_id, p.categoria;
 ```
 
-Quantos atendimentos têm 2 ou mais categorias (para conferir se dá para minerar):
+A extração retornou 2.460 registros, correspondentes a 1.705 atendimentos e sete categorias distintas.
+
+Cada atendimento foi transformado em uma cesta, utilizando valores booleanos para representar a presença ou ausência de cada categoria.
+
+## 5. Execução no Windows
+
+### 5.1. Instalar as dependências
+
+No PowerShell, na raiz do projeto:
+
+```powershell
+python -m pip install -r requirements-mineracao.txt
+```
+
+### 5.2. Exportar os dados
+
+No psql, iniciado a partir da raiz do projeto, execute em uma única linha:
 
 ```sql
-SELECT COUNT(*) AS atendimentos,
-       COUNT(*) FILTER (WHERE categorias >= 2) AS com_2_ou_mais_categorias,
-       ROUND(100.0 * COUNT(*) FILTER (WHERE categorias >= 2) / COUNT(*), 1) AS percentual
-FROM (SELECT f.atendimento_id, COUNT(DISTINCT p.categoria) AS categorias
-      FROM dw.fato_atendimento f
-      INNER JOIN dw.dim_procedimento p ON p.sk_procedimento = f.sk_procedimento
-      GROUP BY f.atendimento_id) c;
+\copy (SELECT DISTINCT f.atendimento_id, p.categoria FROM dw.fato_atendimento f JOIN dw.dim_procedimento p ON p.sk_procedimento = f.sk_procedimento ORDER BY f.atendimento_id, p.categoria) TO 'dados/cestas_atendimentos.csv' WITH (FORMAT CSV, HEADER TRUE, ENCODING 'UTF8');
 ```
+
+Resultado obtido:
+
+```text
+COPY 2460
+```
+
+### 5.3. Executar o Apriori
+
+No PowerShell:
+
+```powershell
+python sql/mineracao/02_apriori.py
+```
+
+## 6. Parâmetros utilizados
+
+| Parâmetro | Valor |
+|---|---:|
+| Suporte mínimo | 3% |
+| Confiança mínima | 30% |
+| Lift | Maior que 1 |
+
+Os parâmetros iniciais foram suficientes para identificar três regras válidas, não sendo necessário reduzi-los.
+
+## 7. Resultados da execução
+
+| Indicador | Resultado |
+|---|---:|
+| Registros exportados | 2.460 |
+| Atendimentos analisados | 1.705 |
+| Categorias distintas | 7 |
+| Conjuntos frequentes | 11 |
+| Regras válidas | 3 |
+
+### Regras encontradas
+
+| Regra | Suporte | Confiança | Lift |
+|---|---:|---:|---:|
+| Exames de imagem → Exames laboratoriais | 6,22% | 41,57% | 1,392 |
+| Vacinas → Consultas | 6,33% | 100% | 1,382 |
+| Terapias → Consultas | 6,22% | 100% | 1,382 |
+
+## 8. Interpretação dos resultados
+
+- **Exames de imagem e laboratoriais:** avaliar o planejamento integrado das agendas e dos recursos necessários para ambos os serviços.
+- **Vacinas e consultas:** avaliar a organização conjunta dos atendimentos e a disponibilidade de profissionais e materiais.
+- **Terapias e consultas:** avaliar a integração das agendas e o planejamento da capacidade operacional.
+
+## 9. Arquivos do projeto
+
+| Arquivo | Finalidade |
+|---|---|
+| `sql/mineracao/01_preparar_cestas.sql` | Consulta de preparação |
+| `sql/mineracao/02_apriori.py` | Implementação do algoritmo |
+| `requirements-mineracao.txt` | Dependências Python |
+| `dados/cestas_atendimentos.csv` | Dados exportados do DW |
+| `resultados/regras_associacao.csv` | Regras encontradas |
+| `resultados/resumo_mineracao.txt` | Resumo da execução |
+| `docs/resultado_apriori_execucao.md` | Evidência da execução |
+| `docs/relatorio_2f_mineracao.md` | Relatório acadêmico |
+| `docs/questoes_12_e_13.md` | Respostas das questões |
+
+## 10. Limitações
+
+Os resultados foram obtidos pela execução do Apriori sobre os dados efetivamente exportados do Data Warehouse do projeto, sem utilizar cestas de uma simulação complementar.
+
+Entretanto, os dados originais são sintéticos e refletem as regras programadas no gerador de dados.
+
+Portanto, os resultados possuem finalidade acadêmica e não representam evidência clínica real. Associação não implica causalidade nem indicação clínica.
