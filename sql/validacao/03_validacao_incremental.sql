@@ -1,5 +1,5 @@
--- Precisa da coluna item_atendimento_id na fato ( ela que identifica cada item).
--- Se não existir ainda Edson precisa acrescentar no DDL antes.
+-- A fato ja possui item_atendimento_id com restricao UNIQUE no DDL atual.
+-- Executar antes e depois de uma nova carga para comparar as fotos.
 
 CREATE SCHEMA IF NOT EXISTS validacao;
 

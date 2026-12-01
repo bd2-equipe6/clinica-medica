@@ -76,7 +76,7 @@ SELECT p.categoria, p.codigo, p.nome AS procedimento,
        SUM(f.valor_liquido) AS receita_liquida
 FROM dw.fato_atendimento f
 INNER JOIN dw.dim_procedimento p ON p.sk_procedimento = f.sk_procedimento
-WHERE p.categoria = 'Exames de imagem'
+WHERE UPPER(TRIM(p.categoria)) = 'EXAMES DE IMAGEM'
 GROUP BY p.categoria, p.codigo, p.nome
 ORDER BY receita_liquida DESC;
 
@@ -90,7 +90,7 @@ SELECT u.nome AS unidade, p.categoria,
 FROM dw.fato_atendimento f
 INNER JOIN dw.dim_unidade u       ON u.sk_unidade = f.sk_unidade
 INNER JOIN dw.dim_procedimento p  ON p.sk_procedimento = f.sk_procedimento
-WHERE u.nome = 'Clínica Vida - Goiânia'
+WHERE UPPER(TRIM(u.cidade)) LIKE 'GOI_NIA'
 GROUP BY u.nome, p.categoria
 ORDER BY receita_liquida DESC;
 
@@ -119,8 +119,8 @@ INNER JOIN dw.dim_tempo t         ON t.sk_tempo = f.sk_tempo
 INNER JOIN dw.dim_unidade u       ON u.sk_unidade = f.sk_unidade
 INNER JOIN dw.dim_procedimento p  ON p.sk_procedimento = f.sk_procedimento
 WHERE t.ano IN (2025, 2026)
-  AND u.nome IN ('Clínica Vida - Goiânia', 'Clínica Vida - Anápolis')
-  AND p.categoria IN ('Consultas', 'Exames de imagem')
+  AND (UPPER(TRIM(u.cidade)) LIKE 'GOI_NIA' OR UPPER(TRIM(u.cidade)) LIKE 'AN_POLIS')
+  AND UPPER(TRIM(p.categoria)) IN ('CONSULTAS', 'EXAMES DE IMAGEM')
 GROUP BY t.ano, u.nome, p.categoria
 ORDER BY t.ano, u.nome, p.categoria;
 
@@ -135,8 +135,8 @@ INNER JOIN dw.dim_tempo t         ON t.sk_tempo = f.sk_tempo
 INNER JOIN dw.dim_procedimento p  ON p.sk_procedimento = f.sk_procedimento
 INNER JOIN dw.dim_paciente pac    ON pac.sk_paciente = f.sk_paciente
 WHERE t.semestre = 1
-  AND p.categoria IN ('Terapias', 'Vacinas')
-  AND pac.convenio IN ('Unimed', 'Amil', 'Bradesco Saúde')
+  AND UPPER(TRIM(p.categoria)) IN ('TERAPIAS', 'VACINAS')
+  AND (UPPER(TRIM(pac.convenio)) IN ('UNIMED', 'AMIL') OR UPPER(TRIM(pac.convenio)) LIKE 'BRADESCO SA_DE')
 GROUP BY pac.convenio, p.categoria
 ORDER BY pac.convenio, p.categoria;
 
@@ -167,3 +167,27 @@ INNER JOIN dw.dim_tempo t         ON t.sk_tempo = f.sk_tempo
 INNER JOIN dw.dim_procedimento p  ON p.sk_procedimento = f.sk_procedimento
 GROUP BY p.categoria
 ORDER BY total DESC;
+
+
+-- ===================== CUBE (complemento exigido no trabalho) =====================
+SELECT
+    CASE
+        WHEN GROUPING(t.ano) = 1 THEN 'TOTAL GERAL'
+        ELSE t.ano::text
+    END AS ano,
+    CASE
+        WHEN GROUPING(u.uf) = 1 THEN 'TODOS OS ESTADOS'
+        ELSE u.uf
+    END AS uf,
+    CASE
+        WHEN GROUPING(p.categoria) = 1 THEN 'TODAS AS CATEGORIAS'
+        ELSE p.categoria
+    END AS categoria,
+    COUNT(DISTINCT f.atendimento_id) AS atendimentos,
+    SUM(f.valor_liquido) AS receita_liquida
+FROM dw.fato_atendimento f
+JOIN dw.dim_tempo t ON t.sk_tempo = f.sk_tempo
+JOIN dw.dim_unidade u ON u.sk_unidade = f.sk_unidade
+JOIN dw.dim_procedimento p ON p.sk_procedimento = f.sk_procedimento
+GROUP BY CUBE (t.ano, u.uf, p.categoria)
+ORDER BY t.ano, u.uf, p.categoria;
